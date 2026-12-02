@@ -206,4 +206,93 @@ class InstagramReaderOrderTest {
 
         assertTrue("expected a sign-in to be asked for, got $failure", failure is SignInRequiredException)
     }
+
+    /**
+     * A reader that refuses once and answers the next time, which is how Instagram treats a
+     * signed-out address: it answers a read and then turns the next few away. One race decided by
+     * one of those refusals called a post that was plainly there unreadable - measured at five
+     * refusals in eight tries of one reel, and at one in twelve an hour later, so the rate is
+     * whatever Instagram feels like at the time.
+     *
+     * The refusal must not be the verdict. Deterministic here on purpose: the live rate moves
+     * between one measurement and the next, so a test against the real site proves only what mood
+     * it was in.
+     */
+    @Test
+    fun `a reader that refuses once is asked again rather than believed`() = runTest {
+        var reads = 0
+        val refusesOnce = object : SiteScraper() {
+            override suspend fun scrapeOrNull(url: String): ScrapedMediaDto? {
+                reads++
+                return if (reads == 1) {
+                    null
+                } else {
+                    ScrapedMediaDto(
+                        qualities = listOf(ScrapedQualityDto("https://cdn.test/reel.mp4", MediaType.Video)),
+                        title = "Seedha point par aane ka na!",
+                        thumbnailUrl = "https://cdn.test/reel.jpg",
+                    )
+                }
+            }
+        }
+        val scraper = scraperOf(
+            signedIn = nothing("signedIn"),
+            ours = refusesOnce,
+            backup = nothing("backup"),
+            cookies = CookieSource { null },
+        )
+
+        val media = scraper.scrape(reel).getOrThrow()
+
+        assertEquals("Seedha point par aane ka na!", media.title)
+        assertEquals("it was asked twice", 2, reads)
+    }
+
+    /** Asked twice and refused twice is a real refusal, and still says a session would help. */
+    @Test
+    fun `a reader that refuses every time still asks for a session`() = runTest {
+        var reads = 0
+        val alwaysRefuses = object : SiteScraper() {
+            override suspend fun scrapeOrNull(url: String): ScrapedMediaDto? {
+                reads++
+                return null
+            }
+        }
+        val scraper = scraperOf(
+            signedIn = nothing("signedIn"),
+            ours = alwaysRefuses,
+            backup = nothing("backup"),
+            cookies = CookieSource { null },
+        )
+
+        assertTrue(scraper.scrape(reel).exceptionOrNull() is SignInRequiredException)
+        assertEquals(2, reads)
+    }
+
+    /**
+     * A post the resolver says is gone is not asked for again: it is not there, asking twice will
+     * not change that, and the wait between tries would be spent for nothing.
+     */
+    @Test
+    fun `a post the resolver says is gone is not read a second time`() = runTest {
+        var reads = 0
+        val counting = object : SiteScraper() {
+            override suspend fun scrapeOrNull(url: String): ScrapedMediaDto? {
+                reads++
+                return null
+            }
+        }
+        val gone = object : SiteScraper() {
+            override suspend fun scrapeOrNull(url: String): ScrapedMediaDto? = throw MediaGoneException("gone")
+        }
+        val scraper = scraperOf(
+            signedIn = nothing("signedIn"),
+            ours = counting,
+            backup = gone,
+            cookies = CookieSource { null },
+        )
+
+        assertEquals(null, scraper.scrape(reel).getOrNull())
+        assertEquals("asked once, because it is not there", 1, reads)
+    }
 }

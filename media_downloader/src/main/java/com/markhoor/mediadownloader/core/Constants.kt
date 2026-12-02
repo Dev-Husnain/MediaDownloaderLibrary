@@ -564,6 +564,27 @@ internal object Constants {
         /** The cookie a signed-in session is; the others are set for anyone who visits. */
         const val SESSION_COOKIE = "sessionid"
 
+        /**
+         * How many times the readers are raced before a post is called unreadable.
+         *
+         * Instagram answers a signed-out read and then refuses the next few from the same
+         * address: the same reel, asked for eight times in a row from one machine, was read three
+         * times and refused five, in bursts rather than at random. One read was therefore a coin
+         * toss dressed up as a verdict - the post was there every time, and the user was told to
+         * sign in for most of them.
+         *
+         * Two, not more: each attempt is a handful of requests to a site already refusing them,
+         * and hammering it is what the refusals are for.
+         */
+        const val READ_ATTEMPTS = 2
+
+        /**
+         * The wait before reading again. Long enough not to be part of the same burst of
+         * refusals, short enough that somebody waiting for a link does not give up: a post that
+         * is genuinely unreadable now takes this much longer to say so.
+         */
+        const val RETRY_DELAY_MS = 1_200L
+
         /** The token the api wants echoed back in a header, from the cookie of the same name. */
         const val CSRF_COOKIE = "csrftoken"
 
@@ -693,6 +714,18 @@ internal object Constants {
          * route this used to call went when the site stopped being WordPress.
          */
         const val TOKEN_URL = "https://getindevice.com/api/token/"
+
+        /**
+         * The service's own front page, which carries a token in the html it is served with.
+         *
+         * A second way to the same thing, because the first one stopped working: the api is behind
+         * a bot check that answers `/api/token/` `403` and a Cloudflare page, measured from a
+         * phone and from a desktop, with a browser's name, with the whole set of headers a browser
+         * sends, and with the cache-busting parameter the site's own script uses. The front page
+         * is answered `200` to all of them and has a token in it, so that is where to look when
+         * the api will not say.
+         */
+        const val TOKEN_PAGE_URL = "https://getindevice.com/"
         const val API_URL = "https://getindevice.com/api/download/"
         const val ORIGIN = "https://getindevice.com"
         const val TOKEN_HEADER = "x-request-token"

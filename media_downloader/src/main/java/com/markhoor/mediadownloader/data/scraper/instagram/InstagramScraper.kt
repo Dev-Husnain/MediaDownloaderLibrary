@@ -57,8 +57,30 @@ internal class InstagramScraper(
     private val cookies: CookieSource = CookieSource { null },
 ) : SiteScraper() {
 
-    override suspend fun scrapeOrNull(url: String): ScrapedMediaDto? = coroutineScope {
-        val postUrl = postAddressOf(url) ?: return@coroutineScope null
+    /**
+     * **Read more than once before giving up.** Instagram answers a signed-out read and then
+     * refuses the next few from the same address, so one race decided by those refusals reports a
+     * post that is plainly there as one that needs signing in - measured at three reads and five
+     * refusals over eight tries of one reel from one machine, in bursts rather than at random.
+     *
+     * A post the resolver says is gone is not asked for again: it is not there, and asking twice
+     * will not change that. See [Instagram.READ_ATTEMPTS].
+     */
+    override suspend fun scrapeOrNull(url: String): ScrapedMediaDto? {
+        val postUrl = postAddressOf(url) ?: return null
+        repeat(Instagram.READ_ATTEMPTS) { attempt ->
+            val read = readOnce(postUrl)
+            read.media?.let { return it }
+            if (read.saidGone) return null
+            if (attempt < Instagram.READ_ATTEMPTS - 1) delay(Instagram.RETRY_DELAY_MS)
+        }
+        return refuseWithoutSession(postUrl, saidGone = false)
+    }
+
+    /** One race of every reader: what it read, and whether the resolver said the post is gone. */
+    private data class Read(val media: ScrapedMediaDto?, val saidGone: Boolean)
+
+    private suspend fun readOnce(postUrl: String): Read = coroutineScope {
         val asTheUserSeesIt = CompletableDeferred<ScrapedMediaDto>()
         val signedInJob = launch { signedIn.scrape(postUrl).getOrNull()?.let(asTheUserSeesIt::complete) }
         val withArtwork = CompletableDeferred<ScrapedMediaDto>()
@@ -88,7 +110,7 @@ internal class InstagramScraper(
         )
         (fallbacks + signedInJob).forEach { it.cancel() }
         backup.cancel()
-        chosen ?: refuseWithoutSession(postUrl, saidGone.get())
+        Read(chosen, saidGone.get())
     }
 
     /**

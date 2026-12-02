@@ -203,6 +203,31 @@ the headers its download needs and, for streams that keep sound apart, an `audio
 A failure is always a `MediaParseException`: `SiteBlocked`, `SiteUnsupported`,
 `LinkNotRecognised` (an allowed site, but not a post), or `MediaNotFound`.
 
+### Reading Instagram twice
+
+Instagram answers a signed-out read and then refuses the next few from the same address. Measured
+on one reel from one machine: **five refusals in eight tries**, and an hour later **one in twelve**
+- the rate is whatever it feels like at the time, which is why a single race decided by one of
+those refusals reported a post that was plainly there as one needing a sign-in.
+`InstagramScraper.scrapeOrNull` now races the readers `Instagram.READ_ATTEMPTS` times with
+`Instagram.RETRY_DELAY_MS` between, and a post the resolver says is **gone** is not asked twice.
+
+It is proven in `InstagramReaderOrderTest` with a reader that refuses once and answers next,
+deliberately rather than against the live site: a live run measured 3/8 before the retry and 8/8
+after, but the control - one attempt, same minute - was also 8/8, so the improvement was Instagram
+relaxing and not the retry. The live rate cannot be held still long enough to measure a fix
+against.
+
+**The resolver is no help here any more.** `getindevice.com/api/download/` answers a non-browser
+client `403` and a Cloudflare page, every time (measured 5/5 from a desktop and on a phone), with a
+browser's name, with the full set of headers a browser sends, with cookies from its own front page
+and with the cache-busting parameter its own script uses. Its `/api/token/` is refused the same way,
+but the **front page is answered `200` and carries a token in its markup**, so `GetInDeviceScraper`
+reads the token from there when the api will not give one - asked for as html, because the same
+address asked for with `Accept: application/json` comes back without a token in it. That gets the
+token step working again; the download call stays blocked, so the fallback is dark until the
+service lets ordinary clients back in.
+
 ### How fast, and how much longer
 
 `DownloadWorker`'s reporter already ticks every `Download.PROGRESS_INTERVAL_MS` holding the exact

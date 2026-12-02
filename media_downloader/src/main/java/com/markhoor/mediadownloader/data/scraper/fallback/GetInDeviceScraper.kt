@@ -35,6 +35,8 @@ import java.util.Locale
  * behind it). Every field is read as text whether it arrives as a string, a number or `null`, so a
  * shape that changes again costs this reader its answer and nothing else.
  */
+private val TOKEN_IN_TEXT = Regex(""""token"\s*:\s*"([A-Za-z0-9]{16,})"""")
+
 internal class GetInDeviceScraper(private val fetcher: HttpFetcher) : SiteScraper() {
 
     private val headers = mapOf(
@@ -43,6 +45,22 @@ internal class GetInDeviceScraper(private val fetcher: HttpFetcher) : SiteScrape
         "Accept" to Network.ACCEPT_JSON,
         // Without it the bot check in front of the api answers a challenge page, which lands here
         // as a json error and costs the fallback every link. See [GetInDevice.USER_AGENT].
+        Network.HEADER_USER_AGENT to GetInDevice.USER_AGENT,
+    )
+
+    /**
+     * Asking for the front page the way a browser asks for a page, which is what it takes to be
+     * given one with a token in it. Measured: the same address asked for with
+     * `Accept: application/json` is answered `200` and 39,219 bytes with no token anywhere in it,
+     * and asked for as html is answered 39,979 bytes with the token in the markup. The site
+     * renders for whoever is asking, so asking as an api client gets a page built for one.
+     *
+     * No `Origin` or `Referer` either: a browser opening a front page sends neither, and this
+     * request is a page being opened rather than a call from one.
+     */
+    private val pageHeaders = mapOf(
+        "Accept" to Network.ACCEPT_HTML,
+        "Accept-Language" to Network.ACCEPT_LANGUAGE,
         Network.HEADER_USER_AGENT to GetInDevice.USER_AGENT,
     )
 
@@ -78,10 +96,31 @@ internal class GetInDeviceScraper(private val fetcher: HttpFetcher) : SiteScrape
         )
     }
 
-    private suspend fun tokenOrNull(): String? =
-        fetcher.getText(GetInDevice.TOKEN_URL, headers).getOrNull()
-            ?.let { fetcher.json.parseToJsonElement(it).text("token") }
+    /**
+     * A token, from the api if it will give one and from the front page if it will not.
+     *
+     * **Both, because the api answers both ways.** `/api/token/` is meant to answer
+     * `{"token":"..."}`, and behind its bot check it answers a Cloudflare page instead - measured
+     * `403` from a phone and from a desktop, with a browser's name, with every header a browser
+     * sends and with the cache-busting parameter the site's own script uses. The front page is
+     * answered `200` and is served with a token in it, so a json answer is read as json, anything
+     * else is looked through for the token as text, and only when neither has one is there none.
+     *
+     * The page is asked for second rather than first: it is 40 kB against a few dozen bytes, and
+     * on the day the api answers properly again nobody has to notice.
+     */
+    private suspend fun tokenOrNull(): String? = tokenFromApiOrNull() ?: tokenFromPageOrNull()
+
+    private suspend fun tokenFromApiOrNull(): String? {
+        val answer = fetcher.getText(GetInDevice.TOKEN_URL, headers).getOrNull() ?: return null
+        // Its own shape first; a page served in its place is still worth reading for the token.
+        return runCatching { fetcher.json.parseToJsonElement(answer).text("token") }.getOrNull()
             ?.takeIf { it.isNotBlank() }
+            ?: tokenIn(answer)
+    }
+
+    private suspend fun tokenFromPageOrNull(): String? =
+        fetcher.getText(GetInDevice.TOKEN_PAGE_URL, pageHeaders).getOrNull()?.let(::tokenIn)
 
     /**
      * Whether the answer is the site's own page rather than a post. A link Facebook does not have
@@ -151,6 +190,14 @@ internal class GetInDeviceScraper(private val fetcher: HttpFetcher) : SiteScrape
         media.array("audios").orEmpty().firstNotNullOfOrNull { entry ->
             entry.text("url")?.takeIf { it != videoUrl }
         }
+
+    /**
+     * The token written into whatever was served: `"token":"94dd383d69b6..."`, quoted as json
+     * inside the page's own markup. Hex and long, so a shorter word spelled `token` nearby - a
+     * css class, a tracking field - is not mistaken for one.
+     */
+    private fun tokenIn(text: String): String? =
+        TOKEN_IN_TEXT.find(text)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
 
     /** Whether the api said anything at all under [key] - a list, a word, anything but null. */
     private fun JsonElement.names(key: String): Boolean =
