@@ -230,6 +230,15 @@ when the answer is not json. Measured on a device: the api answered
 `{"source":"instagram","title":"Happy birthday Andrew!!!",...}` to a call from a page, having
 refused the identical call made directly.
 
+One engine serves **every** site the resolver is a backup for, and there is nothing per site to
+arrange: the refusal is Cloudflare's, on the api, and the link being read is only a value in the
+request body, so the engine either gets through for all of them or for none. There is also only
+one `GetInDeviceScraper` - `MediaDownloaderComponent` builds it once and hands the same one to
+`ScraperResolver` and to `InstagramScraper` - so Facebook, TikTok, X, LinkedIn, Pinterest, Threads
+and Instagram all ask through it. Measured on a device, each read directly through the engine:
+TikTok `Ma hi hu karish… / 1 qualities`, Pinterest `funny catch 009 / 1 qualities`, Instagram
+`Happy birthday Andrew!!! / 1 qualities`.
+
 **The front page's token is decorative.** 1.3.1 read a token out of the front page's markup
 because `/api/token/` was refused, and it is there - but it is 32 hex characters that are *the
 same every time*, byte for byte a week apart and from two machines, so it is baked into the page

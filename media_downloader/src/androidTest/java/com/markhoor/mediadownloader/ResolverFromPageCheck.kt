@@ -9,6 +9,7 @@ import com.markhoor.mediadownloader.core.Constants.Network
 import com.markhoor.mediadownloader.data.network.BrowserFetcher
 import com.markhoor.mediadownloader.data.network.HttpClientFactory
 import com.markhoor.mediadownloader.data.network.HttpFetcher
+import com.markhoor.mediadownloader.data.scraper.NoMediaException
 import com.markhoor.mediadownloader.data.scraper.fallback.GetInDeviceScraper
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
@@ -33,6 +34,19 @@ class ResolverFromPageCheck {
     private val reel = InstrumentationRegistry.getArguments().getString("reel")
         ?: "https://www.instagram.com/reels/Df9cSf-uuG3/"
 
+    /**
+     * A link per site the resolver is a backup for, so what is proven is the engine and not one
+     * host. Pass `-Pandroid.testInstrumentationRunnerArguments.tiktok=<url>` and so on to use
+     * your own; a link that has since been taken down fails the media assertion, not the engine
+     * one, which is why the two are apart.
+     */
+    private val others: List<Pair<String, String>> = listOf(
+        "tiktok" to "https://www.tiktok.com/@2brother4100/video/7682479112115588360",
+        "pinterest" to "https://www.pinterest.com/pin/62628251062820323/",
+    ).map { (site, fallback) ->
+        site to (InstrumentationRegistry.getArguments().getString(site) ?: fallback)
+    }
+
     @Test
     fun theApiAnswersACallMadeFromInsideItsOwnPage() = runBlocking {
         val browser = BrowserFetcher(context, HttpClientFactory.json)
@@ -40,7 +54,7 @@ class ResolverFromPageCheck {
             val token = browser.fetchFromPage(GetInDevice.TOKEN_PAGE_URL, GetInDevice.TOKEN_URL)
             Log.d(Download.LOG_TAG, "token from a page: ${token.getOrNull()?.take(120) ?: token.exceptionOrNull()}")
 
-                    val said = token.getOrNull()?.let { Regex(""""token"\s*:\s*"([A-Za-z0-9][A-Za-z0-9._-]{15,})"""").find(it)?.groupValues?.get(1) }
+            val said = token.getOrNull()?.let { Regex(""""token"\s*:\s*"([A-Za-z0-9][A-Za-z0-9._-]{15,})"""").find(it)?.groupValues?.get(1) }
             assertTrue("the token call was refused from a page too", said != null)
 
             val answer = browser.fetchFromPage(
@@ -80,11 +94,64 @@ class ResolverFromPageCheck {
             )
 
             val media = scraper.scrape(reel).getOrThrow()
-            Log.d(Download.LOG_TAG, "scraped through the engine: ${media?.title} / ${media?.qualities?.size} qualities")
+            Log.d(Download.LOG_TAG, "scraped through the engine: ${media.title} / ${media.qualities.size} qualities")
 
-            assertTrue("the scraper read nothing", media != null)
-            assertTrue("it read no media", media!!.qualities.isNotEmpty())
+            assertTrue("it read no media", media.qualities.isNotEmpty())
             assertTrue("every quality needs somewhere to download from", media.qualities.all { it.url.startsWith("http") })
+        } finally {
+            browser.close()
+        }
+    }
+
+    /**
+     * The same engine, for every other site the resolver backs up. Nothing in the call is per
+     * site - the refusal is Cloudflare's, on the api, and the link is only a value in the body -
+     * so one engine either serves them all or none, and this is what says which. The sites that
+     * have their own reader use the backup only when it comes back empty; here it is asked
+     * directly, which is the harder case.
+     */
+    @Test
+    fun theEngineServesEverySiteTheResolverBacksUp() = runBlocking {
+        val browser = BrowserFetcher(context, HttpClientFactory.json)
+        try {
+            val scraper = GetInDeviceScraper(
+                fetcher = HttpFetcher(HttpClientFactory.create(), HttpClientFactory.json),
+                browser = browser,
+            )
+
+            val read = others.map { (site, url) ->
+                val media = scraper.scrape(url)
+                Log.d(
+                    Download.LOG_TAG,
+                    "$site through the engine: " + media.fold(
+                        onSuccess = { "${it.title} / ${it.qualities.size} qualities" },
+                        onFailure = { "nothing: $it" },
+                    ),
+                )
+                Triple(site, url, media)
+            }
+
+            /*
+             * Two failures, and only one of them is this check's business. `NoMediaException` is
+             * the resolver answering that it read nothing - a link taken down since, or a site it
+             * no longer reads - and says nothing about the engine. Anything else is the call not
+             * getting through, which is the whole point here, so they are asserted apart rather
+             * than as one.
+             */
+            val (readNothing, refused) = read
+                .filter { it.third.isFailure }
+                .partition { it.third.exceptionOrNull() is NoMediaException }
+            assertTrue(
+                "the engine did not get through for ${refused.map { it.first }}: " +
+                    refused.firstOrNull()?.third?.exceptionOrNull(),
+                refused.isEmpty(),
+            )
+            assertTrue(
+                "the resolver read nothing at ${readNothing.map { it.second }} - a dead link, or " +
+                    "a site it stopped reading; pass another with -Pandroid." +
+                    "testInstrumentationRunnerArguments.<site>=<url>",
+                readNothing.isEmpty(),
+            )
         } finally {
             browser.close()
         }
