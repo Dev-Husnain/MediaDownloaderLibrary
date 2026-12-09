@@ -218,15 +218,26 @@ after, but the control - one attempt, same minute - was also 8/8, so the improve
 relaxing and not the retry. The live rate cannot be held still long enough to measure a fix
 against.
 
-**The resolver is no help here any more.** `getindevice.com/api/download/` answers a non-browser
-client `403` and a Cloudflare page, every time (measured 5/5 from a desktop and on a phone), with a
-browser's name, with the full set of headers a browser sends, with cookies from its own front page
-and with the cache-busting parameter its own script uses. Its `/api/token/` is refused the same way,
-but the **front page is answered `200` and carries a token in its markup**, so `GetInDeviceScraper`
-reads the token from there when the api will not give one - asked for as html, because the same
-address asked for with `Accept: application/json` comes back without a token in it. That gets the
-token step working again; the download call stays blocked, so the fallback is dark until the
-service lets ordinary clients back in.
+**The resolver is asked from inside a browser now.** Its api answers a non-browser client `403`
+and a Cloudflare page, every time (measured 5/5 from a desktop and on a phone), with a browser's
+name, with the full set of headers a browser sends, with cookies from its own front page and with
+the cache-busting parameter its own script uses, while its ordinary pages are answered `200` to
+all of the same. The check is not reading headers, then - it is reading what kind of client is
+asking, down to the TLS handshake - so no http client can get past it and a browser gets past it
+by being one. `BrowserFetcher` loads the site in a `WebView` and runs the call as a `fetch` from
+that page; `GetInDeviceScraper` tries the ordinary request first and reaches for the engine only
+when the answer is not json. Measured on a device: the api answered
+`{"source":"instagram","title":"Happy birthday Andrew!!!",...}` to a call from a page, having
+refused the identical call made directly.
+
+**The front page's token is decorative.** 1.3.1 read a token out of the front page's markup
+because `/api/token/` was refused, and it is there - but it is 32 hex characters that are *the
+same every time*, byte for byte a week apart and from two machines, so it is baked into the page
+rather than minted for a caller, and the api refuses a call carrying it. A real one comes from
+`/api/token/` with the moment it was issued on the end (`9bd1266...dc76.1796802058050`), which is
+why the token is now asked for through the engine too, and the front page is only the last
+resort. `ResolverFromPageCheck` holds both the raw call and the scraper on top of it; neither can
+be checked anywhere but on a device, needing a `WebView` and the live service.
 
 ### How fast, and how much longer
 

@@ -1811,6 +1811,7 @@ switches, or extended with `extraBlockedHosts`), and the supported list (change
 | My `WebViewClient` stopped getting callbacks | Set on the WebView after `attach` | Pass it to `attach` instead |
 | Typed search does nothing in the browser | Text with spaces passed to `load` | URL-encode it into a search url (§8.2) |
 | Downloads built by the wrong worker / crash in a factory | A custom `WorkerFactory` answering every class | §9.5 |
+| A signed-out Instagram or Facebook link is read, but slowly the first time | The third-party resolver that answers for a signed-out reader sits behind a bot check that refuses every http client, so the call is made from a `WebView` instead. The first one builds the engine and loads a page; later ones reuse it, and it is given up when the app is asked for memory back | Nothing to do. It only happens on the fallback path - when the site's own readers answered, no engine is built at all |
 | Logs | Failures the module cannot return are logged under tag `MediaDownloader` | `adb logcat -s MediaDownloader` |
 | I cannot tell which url a download is actually fetching | Every url the module offers or fetches can be printed, but only in a **debuggable** build and only when asked - a media url is minted for whoever asked and often carries that request's session or a signature for it | In your debug build: `adb shell setprop log.tag.MediaDownloader DEBUG`, then `adb logcat -s MediaDownloader`. A release build of your app prints nothing whatever is set. §11.1 |
 

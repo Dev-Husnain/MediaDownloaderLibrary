@@ -29,6 +29,7 @@ import com.markhoor.mediadownloader.data.local.MediaDownloaderDatabase
 import com.markhoor.mediadownloader.data.network.CookieSource
 import com.markhoor.mediadownloader.data.network.FallbackCookieSource
 import com.markhoor.mediadownloader.data.network.HttpClientFactory
+import com.markhoor.mediadownloader.data.network.BrowserFetcher
 import com.markhoor.mediadownloader.data.network.HttpFetcher
 import com.markhoor.mediadownloader.data.network.MediaSizeProbe
 import com.markhoor.mediadownloader.data.network.WebViewCookieSource
@@ -75,6 +76,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * The module's composition root. Plain constructor wiring instead of a DI framework, so a host
@@ -342,6 +344,8 @@ internal class MediaDownloaderComponent(
     /** The system is short of memory: let go of what can be read again. */
     fun releaseMemory() {
         scriptLibrary.release()
+        // A WebView held for a fallback nobody is waiting on is the easiest thing here to give up.
+        scope.launch { browserFetcher.close() }
     }
 
     // endregion
@@ -358,12 +362,19 @@ internal class MediaDownloaderComponent(
     }
     private val sizeProbe: MediaSizeProbe by lazy { MediaSizeProbe(httpClient) }
 
+    /**
+     * The browser engine a call is made from when an api refuses every http client. Built on
+     * first use and not before: it is a `WebView`, which costs far more than a request, and most
+     * links never need one. See `BrowserFetcher`.
+     */
+    private val browserFetcher: BrowserFetcher by lazy { BrowserFetcher(appContext, HttpClientFactory.json) }
+
     // endregion
 
     // region Scrapers
 
     private val scraperResolver: ScraperResolver by lazy {
-        val getInDevice = GetInDeviceScraper(httpFetcher)
+        val getInDevice = GetInDeviceScraper(httpFetcher, browserFetcher)
         // Every Instagram reader asks with the same session: the browser's own, or the host's.
         val instagramCookies = FallbackCookieSource(WebViewCookieSource) { config.instagramCookie }
         val instagram = InstagramScraper(

@@ -5,6 +5,7 @@ import com.markhoor.mediadownloader.core.Constants.Network
 import com.markhoor.mediadownloader.core.Constants.QualityLabels
 import com.markhoor.mediadownloader.core.array
 import com.markhoor.mediadownloader.core.text
+import com.markhoor.mediadownloader.data.network.BrowserFetcher
 import com.markhoor.mediadownloader.data.network.HttpFetcher
 import com.markhoor.mediadownloader.data.scraper.MediaGoneException
 import com.markhoor.mediadownloader.data.scraper.ScrapedMediaDto
@@ -35,9 +36,16 @@ import java.util.Locale
  * behind it). Every field is read as text whether it arrives as a string, a number or `null`, so a
  * shape that changes again costs this reader its answer and nothing else.
  */
-private val TOKEN_IN_TEXT = Regex(""""token"\s*:\s*"([A-Za-z0-9]{16,})"""")
+private val TOKEN_IN_TEXT = Regex(""""token"\s*:\s*"([A-Za-z0-9][A-Za-z0-9._-]{15,})"""")
 
-internal class GetInDeviceScraper(private val fetcher: HttpFetcher) : SiteScraper() {
+internal class GetInDeviceScraper(
+    private val fetcher: HttpFetcher,
+    /**
+     * A real browser engine, for when the api refuses an http client. `null` leaves the scraper
+     * exactly as it was: every call is an ordinary request, and a refusal is the end of it.
+     */
+    private val browser: BrowserFetcher? = null,
+) : SiteScraper() {
 
     private val headers = mapOf(
         "Origin" to GetInDevice.ORIGIN,
@@ -69,11 +77,7 @@ internal class GetInDeviceScraper(private val fetcher: HttpFetcher) : SiteScrape
         // all, which is the service being down or changed - not this link having no media behind
         // it. Only the first is worth telling anyone about, and they are the same silence here.
         val token = tokenOrNull() ?: error("No token from ${GetInDevice.TOKEN_URL}; the api could not be read")
-        val answer = fetcher.postJson(
-            url = GetInDevice.API_URL,
-            body = buildJsonObject { put("url", url) }.toString(),
-            headers = headers + (GetInDevice.TOKEN_HEADER to token),
-        ).getOrThrow()
+        val answer = askTheApi(url, token)
         val media = fetcher.json.parseToJsonElement(answer)
         media.text("error")?.let { refusal ->
             // Said as a failure rather than returned as nothing: it is the one refusal that tells
@@ -97,6 +101,36 @@ internal class GetInDeviceScraper(private val fetcher: HttpFetcher) : SiteScrape
     }
 
     /**
+     * The api's answer about [url], asked for in the ordinary way and then, if that is not json,
+     * from inside a page of the site.
+     *
+     * **Both, in that order.** An ordinary request is a few hundred bytes and no engine; a page
+     * is a browser started up and a site loaded, which is worth it only when there is no other
+     * way. Today there is no other way - the api answers an http client `403` and a Cloudflare
+     * page, whatever headers it carries - but that is this month's arrangement rather than a law,
+     * and the cheap way is tried first so the day it works again costs nothing to notice.
+     */
+    private suspend fun askTheApi(url: String, token: String): String {
+        val body = buildJsonObject { put("url", url) }.toString()
+        val asked = headers + (GetInDevice.TOKEN_HEADER to token)
+        val direct = fetcher.postJson(GetInDevice.API_URL, body, asked).getOrNull()
+        if (direct != null && direct.looksLikeJson()) return direct
+        val fromPage = browser?.fetchFromPage(
+            origin = GetInDevice.TOKEN_PAGE_URL,
+            url = GetInDevice.API_URL,
+            method = "POST",
+            body = body,
+            headers = asked + ("Content-Type" to Network.ACCEPT_JSON),
+        )?.getOrNull()
+        // Not `direct`: it is the refusal page, and returning it only moves the failure to the
+        // json parser, where it reads as the api having changed shape rather than refused.
+        return fromPage ?: error("The api refused a request and a page alike")
+    }
+
+    /** Json, or a page served in its place. The api answers one when it is well and one when not. */
+    private fun String.looksLikeJson(): Boolean = trimStart().firstOrNull() in setOf('{', '[')
+
+    /**
      * A token, from the api if it will give one and from the front page if it will not.
      *
      * **Both, because the api answers both ways.** `/api/token/` is meant to answer
@@ -106,10 +140,21 @@ internal class GetInDeviceScraper(private val fetcher: HttpFetcher) : SiteScrape
      * answered `200` and is served with a token in it, so a json answer is read as json, anything
      * else is looked through for the token as text, and only when neither has one is there none.
      *
-     * The page is asked for second rather than first: it is 40 kB against a few dozen bytes, and
-     * on the day the api answers properly again nobody has to notice.
+     * In that order by what each is worth, not by what it costs. The api's own token carries the
+     * moment it was issued - `9bd1266...dc76.1796802058050` - and is the one the api honours. The
+     * front page's is 32 hex characters and **the same every time**: byte for byte identical a
+     * week apart and from two machines, so it is baked into the page rather than minted for a
+     * caller, and the api refused a call carrying it. It is tried last because something is
+     * better than nothing on the day the other two are gone, not because it is expected to work.
      */
-    private suspend fun tokenOrNull(): String? = tokenFromApiOrNull() ?: tokenFromPageOrNull()
+    private suspend fun tokenOrNull(): String? =
+        tokenFromApiOrNull() ?: tokenFromApiInAPageOrNull() ?: tokenFromPageOrNull()
+
+    /** The api's own token, asked for from inside a page of the site - the only one it honours. */
+    private suspend fun tokenFromApiInAPageOrNull(): String? = browser
+        ?.fetchFromPage(GetInDevice.TOKEN_PAGE_URL, GetInDevice.TOKEN_URL)
+        ?.getOrNull()
+        ?.let(::tokenIn)
 
     private suspend fun tokenFromApiOrNull(): String? {
         val answer = fetcher.getText(GetInDevice.TOKEN_URL, headers).getOrNull() ?: return null
@@ -193,8 +238,13 @@ internal class GetInDeviceScraper(private val fetcher: HttpFetcher) : SiteScrape
 
     /**
      * The token written into whatever was served: `"token":"94dd383d69b6..."`, quoted as json
-     * inside the page's own markup. Hex and long, so a shorter word spelled `token` nearby - a
-     * css class, a tracking field - is not mistaken for one.
+     * inside the page's own markup.
+     *
+     * Long, and dots and dashes allowed in it, because the two places it comes from do not write
+     * it the same way: the front page carries 32 hex characters and the api answers
+     * `9bd1266...dc76.1796802058050`, a token with the moment it was issued stuck on the end. A
+     * pattern that allowed only letters and digits read the front page's and silently missed the
+     * api's, which is the one worth having.
      */
     private fun tokenIn(text: String): String? =
         TOKEN_IN_TEXT.find(text)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }

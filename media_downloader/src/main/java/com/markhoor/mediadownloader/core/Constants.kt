@@ -298,6 +298,20 @@ internal object Constants {
     }
 
     object Browser {
+
+        /**
+         * Asking an api from inside a page, for one that refuses every http client. See
+         * `BrowserFetcher`.
+         */
+        const val PAGE_LOAD_TIMEOUT_MS = 20_000L
+        const val PAGE_CALL_TIMEOUT_MS = 20_000L
+        const val PAGE_POLL_MS = 100L
+
+        /**
+         * Where the page is asked to leave the answer. Named for this module so it cannot be
+         * confused with anything the site itself keeps on `window`.
+         */
+        const val PAGE_ANSWER = "__mediaDownloaderAnswer"
         const val NANOS_PER_MILLI = 1_000_000L
 
 
